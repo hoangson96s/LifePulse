@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lifepulse-cache-v1';
+const CACHE_NAME = 'lifepulse-cache-v3';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
@@ -31,7 +31,11 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
-  // Network first, fall back to cache for offline usage
+  // Bypass service worker cache for API & Serverless sync requests
+  if (event.request.url.includes('/.netlify/functions/') || event.request.url.includes('api.restful-api.dev')) {
+    return event.respondWith(fetch(event.request));
+  }
+
   event.respondWith(
     fetch(event.request).catch(() => {
       return caches.match(event.request);

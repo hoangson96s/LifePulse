@@ -1,6 +1,6 @@
-// High-Reliability Cloud Sync Service for LifePulse Multi-Device Sync
+// Universal Multi-Device Cloud Sync Client (Pure POST-based architecture to prevent 405 errors)
 
-const CLOUD_API_BASE = 'https://api.restful-api.dev/objects';
+const CLOUD_DIRECT_URL = 'https://api.restful-api.dev/objects';
 
 export class CloudSyncService {
   constructor() {
@@ -28,7 +28,6 @@ export class CloudSyncService {
 
       if (urlSyncKey) {
         this.saveSyncKey(urlSyncKey);
-        // Clean URL query params without reloading
         window.history.replaceState({}, document.title, window.location.pathname);
       } else {
         const savedKey = localStorage.getItem('lifepulse_sync_key');
@@ -53,53 +52,69 @@ export class CloudSyncService {
     this.notify({ status: 'disconnected', syncKey: null });
   }
 
-  // Create a brand new cloud sync room
+  // Create a new cloud sync room
   async createCloudRoom(initialData) {
     this.isSyncing = true;
     this.notify({ status: 'syncing' });
 
+    // 1. Try Netlify Serverless Function first
     try {
-      // Stringify payload inside a single text field to guarantee 100% API schema compatibility
-      const requestBody = {
-        name: 'LifePulse_Sync_Room',
-        data: {
-          app: 'LifePulse',
-          v: '1.0',
-          t: new Date().toISOString(),
-          content: JSON.stringify(initialData)
-        }
-      };
+      const res = await fetch('/.netlify/functions/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'create',
+          data: initialData
+        })
+      });
 
-      const res = await fetch(CLOUD_API_BASE, {
+      if (res.ok) {
+        const data = await res.json();
+        if (data.syncKey) {
+          this.saveSyncKey(data.syncKey);
+          this.lastSyncTime = new Date();
+          this.isSyncing = false;
+          this.notify({ status: 'synced', lastSyncTime: this.lastSyncTime, syncKey: data.syncKey });
+          return { success: true, syncKey: data.syncKey };
+        }
+      }
+    } catch (e) {
+      console.warn('Netlify function unavailable, trying direct cloud...', e);
+    }
+
+    // 2. Direct Cloud API Fallback
+    try {
+      const res2 = await fetch(CLOUD_DIRECT_URL, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'Accept': 'application/json'
         },
-        body: JSON.stringify(requestBody)
+        body: JSON.stringify({
+          name: 'LifePulse_Room',
+          data: {
+            app: 'LifePulse',
+            content: JSON.stringify(initialData)
+          }
+        })
       });
 
-      if (!res.ok) {
-        throw new Error(`Lỗi máy chủ (${res.status}). Vui lòng thử lại.`);
+      if (res2.ok) {
+        const data2 = await res2.json();
+        if (data2.id) {
+          this.saveSyncKey(data2.id);
+          this.lastSyncTime = new Date();
+          this.isSyncing = false;
+          this.notify({ status: 'synced', lastSyncTime: this.lastSyncTime, syncKey: data2.id });
+          return { success: true, syncKey: data2.id };
+        }
       }
-
-      const resJson = await res.json();
-      const newKey = resJson.id;
-
-      if (!newKey) {
-        throw new Error('Không nhận được mã định danh từ máy chủ đám mây.');
-      }
-
-      this.saveSyncKey(newKey);
-      this.lastSyncTime = new Date();
-      this.isSyncing = false;
-      this.notify({ status: 'synced', lastSyncTime: this.lastSyncTime, syncKey: newKey });
-      return { success: true, syncKey: newKey };
+      throw new Error(`Máy chủ báo mã ${res2.status}`);
     } catch (err) {
-      console.error('CloudSync create error:', err);
+      console.error('Cloud create error:', err);
       this.isSyncing = false;
       this.notify({ status: 'error', error: err.message });
-      return { success: false, error: err.message || 'Lỗi kết nối máy chủ đám mây' };
+      return { success: false, error: err.message || 'Lỗi tạo phòng đám mây' };
     }
   }
 
@@ -110,36 +125,53 @@ export class CloudSyncService {
     this.isSyncing = true;
     this.notify({ status: 'syncing' });
 
+    // 1. Try Netlify Serverless Function
     try {
-      const requestBody = {
-        name: 'LifePulse_Sync_Room',
-        data: {
-          app: 'LifePulse',
-          v: '1.0',
-          t: new Date().toISOString(),
-          content: JSON.stringify(data)
-        }
-      };
+      const res = await fetch('/.netlify/functions/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'push',
+          syncKey: this.syncKey,
+          data
+        })
+      });
 
-      const res = await fetch(`${CLOUD_API_BASE}/${encodeURIComponent(this.syncKey)}`, {
+      if (res.ok) {
+        this.lastSyncTime = new Date();
+        this.isSyncing = false;
+        this.notify({ status: 'synced', lastSyncTime: this.lastSyncTime, syncKey: this.syncKey });
+        return { success: true };
+      }
+    } catch (e) {
+      // Fallback
+    }
+
+    // 2. Direct Cloud API Fallback
+    try {
+      const res2 = await fetch(`${CLOUD_DIRECT_URL}/${encodeURIComponent(this.syncKey)}`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
           'Accept': 'application/json'
         },
-        body: JSON.stringify(requestBody)
+        body: JSON.stringify({
+          name: 'LifePulse_Room',
+          data: {
+            app: 'LifePulse',
+            content: JSON.stringify(data)
+          }
+        })
       });
 
-      if (!res.ok) {
-        throw new Error(`Lỗi cập nhật (${res.status})`);
+      if (res2.ok) {
+        this.lastSyncTime = new Date();
+        this.isSyncing = false;
+        this.notify({ status: 'synced', lastSyncTime: this.lastSyncTime, syncKey: this.syncKey });
+        return { success: true };
       }
-
-      this.lastSyncTime = new Date();
-      this.isSyncing = false;
-      this.notify({ status: 'synced', lastSyncTime: this.lastSyncTime, syncKey: this.syncKey });
-      return { success: true };
     } catch (err) {
-      console.error('CloudSync push error:', err);
+      console.error('Cloud push error:', err);
       this.isSyncing = false;
       this.notify({ status: 'error', error: err.message });
       return { success: false, error: err.message };
@@ -153,48 +185,64 @@ export class CloudSyncService {
     this.isSyncing = true;
     this.notify({ status: 'syncing' });
 
+    // 1. Try Netlify Serverless Function
     try {
-      const res = await fetch(`${CLOUD_API_BASE}/${encodeURIComponent(this.syncKey)}`, {
-        method: 'GET',
-        headers: {
-          'Accept': 'application/json'
-        }
+      const res = await fetch('/.netlify/functions/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'pull',
+          syncKey: this.syncKey
+        })
       });
 
-      if (!res.ok) {
-        if (res.status === 404) {
-          throw new Error('Mã đồng bộ không tồn tại hoặc đã hết hạn.');
+      if (res.ok) {
+        const json = await res.json();
+        if (json.success && json.data) {
+          this.lastSyncTime = new Date();
+          this.isSyncing = false;
+          this.notify({ status: 'synced', lastSyncTime: this.lastSyncTime, syncKey: this.syncKey });
+          return { success: true, data: json.data };
         }
-        throw new Error(`Lỗi tải dữ liệu (${res.status})`);
       }
-
-      const resJson = await res.json();
-      let extractedData = null;
-
-      if (resJson.data && resJson.data.content) {
-        try {
-          extractedData = JSON.parse(resJson.data.content);
-        } catch {
-          extractedData = resJson.data.content;
-        }
-      } else if (resJson.data) {
-        extractedData = resJson.data;
-      }
-
-      if (!extractedData) {
-        throw new Error('Không có nội dung dữ liệu trên đám mây.');
-      }
-
-      this.lastSyncTime = new Date();
-      this.isSyncing = false;
-      this.notify({ status: 'synced', lastSyncTime: this.lastSyncTime, syncKey: this.syncKey });
-      return { success: true, data: extractedData };
-    } catch (err) {
-      console.error('CloudSync pull error:', err);
-      this.isSyncing = false;
-      this.notify({ status: 'error', error: err.message });
-      return { success: false, error: err.message || 'Không thể kết nối máy chủ đám mây' };
+    } catch (e) {
+      // Fallback
     }
+
+    // 2. Direct Cloud API Fallback
+    try {
+      const res2 = await fetch(`${CLOUD_DIRECT_URL}/${encodeURIComponent(this.syncKey)}`, {
+        method: 'GET',
+        headers: { 'Accept': 'application/json' }
+      });
+
+      if (res2.ok) {
+        const json2 = await res2.json();
+        let extracted = null;
+        if (json2.data && json2.data.content) {
+          try {
+            extracted = JSON.parse(json2.data.content);
+          } catch {
+            extracted = json2.data.content;
+          }
+        } else {
+          extracted = json2.data;
+        }
+
+        if (extracted) {
+          this.lastSyncTime = new Date();
+          this.isSyncing = false;
+          this.notify({ status: 'synced', lastSyncTime: this.lastSyncTime, syncKey: this.syncKey });
+          return { success: true, data: extracted };
+        }
+      }
+    } catch (err) {
+      console.error('Cloud pull error:', err);
+    }
+
+    this.isSyncing = false;
+    this.notify({ status: 'error', error: 'Không thể tải dữ liệu đám mây' });
+    return { success: false, error: 'Không tìm thấy dữ liệu hoặc mã đồng bộ không khớp' };
   }
 }
 
