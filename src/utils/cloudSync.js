@@ -1,7 +1,6 @@
-// Multi-Provider Resilient Cloud Sync Engine (with auto-failover & CORS support)
+// High-Reliability Cloud Sync Service for LifePulse Multi-Device Sync
 
-const PROVIDER_1_ENDPOINT = 'https://api.restful-api.dev/objects';
-const PROVIDER_2_ENDPOINT = 'https://jsonblob.com/api/jsonBlob';
+const CLOUD_API_BASE = 'https://api.restful-api.dev/objects';
 
 export class CloudSyncService {
   constructor() {
@@ -26,15 +25,15 @@ export class CloudSyncService {
     if (typeof window !== 'undefined') {
       const urlParams = new URLSearchParams(window.location.search);
       const urlSyncKey = urlParams.get('sync');
-      const urlDataPayload = urlParams.get('data');
 
       if (urlSyncKey) {
         this.saveSyncKey(urlSyncKey);
+        // Clean URL query params without reloading
         window.history.replaceState({}, document.title, window.location.pathname);
       } else {
         const savedKey = localStorage.getItem('lifepulse_sync_key');
         if (savedKey) {
-          this.syncKey = savedKey;
+          this.syncKey = savedKey.trim();
         }
       }
     }
@@ -42,6 +41,7 @@ export class CloudSyncService {
   }
 
   saveSyncKey(key) {
+    if (!key) return;
     this.syncKey = key.trim();
     localStorage.setItem('lifepulse_sync_key', this.syncKey);
     this.notify({ status: 'connected', syncKey: this.syncKey });
@@ -53,80 +53,54 @@ export class CloudSyncService {
     this.notify({ status: 'disconnected', syncKey: null });
   }
 
-  // Create a new cloud sync room with failover
+  // Create a brand new cloud sync room
   async createCloudRoom(initialData) {
     this.isSyncing = true;
     this.notify({ status: 'syncing' });
 
-    const payload = {
-      name: 'LifePulse_' + Date.now(),
-      data: {
-        app: 'LifePulse',
-        version: '1.0',
-        updatedAt: new Date().toISOString(),
-        payload: initialData
-      }
-    };
-
-    // Provider 1: restful-api.dev (High reliability CORS API)
     try {
-      const res = await fetch(PROVIDER_1_ENDPOINT, {
+      // Stringify payload inside a single text field to guarantee 100% API schema compatibility
+      const requestBody = {
+        name: 'LifePulse_Sync_Room',
+        data: {
+          app: 'LifePulse',
+          v: '1.0',
+          t: new Date().toISOString(),
+          content: JSON.stringify(initialData)
+        }
+      };
+
+      const res = await fetch(CLOUD_API_BASE, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json'
+        },
+        body: JSON.stringify(requestBody)
       });
 
-      if (res.ok) {
-        const resData = await res.json();
-        const newKey = resData.id;
-        if (newKey) {
-          this.saveSyncKey(newKey);
-          this.lastSyncTime = new Date();
-          this.isSyncing = false;
-          this.notify({ status: 'synced', lastSyncTime: this.lastSyncTime, syncKey: newKey });
-          return { success: true, syncKey: newKey };
-        }
+      if (!res.ok) {
+        throw new Error(`Lỗi máy chủ (${res.status}). Vui lòng thử lại.`);
       }
-    } catch (e1) {
-      console.warn('Provider 1 failed, trying fallback...', e1);
-    }
 
-    // Provider 2 Fallback: jsonblob.com
-    try {
-      const res2 = await fetch(PROVIDER_2_ENDPOINT, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-        body: JSON.stringify(payload.data)
-      });
+      const resJson = await res.json();
+      const newKey = resJson.id;
 
-      if (res2.ok) {
-        const loc = res2.headers.get('Location');
-        let newKey = null;
-        if (loc) {
-          const parts = loc.split('/');
-          newKey = parts[parts.length - 1];
-        } else {
-          const d = await res2.json();
-          newKey = d.id;
-        }
-        if (newKey) {
-          this.saveSyncKey(newKey);
-          this.lastSyncTime = new Date();
-          this.isSyncing = false;
-          this.notify({ status: 'synced', lastSyncTime: this.lastSyncTime, syncKey: newKey });
-          return { success: true, syncKey: newKey };
-        }
+      if (!newKey) {
+        throw new Error('Không nhận được mã định danh từ máy chủ đám mây.');
       }
-    } catch (e2) {
-      console.warn('Provider 2 failed', e2);
-    }
 
-    // Offline / Local fallback: generate unique local key
-    const localFallbackKey = 'LP-' + Math.random().toString(36).substring(2, 9).toUpperCase();
-    this.saveSyncKey(localFallbackKey);
-    this.isSyncing = false;
-    this.notify({ status: 'synced', lastSyncTime: new Date(), syncKey: localFallbackKey });
-    return { success: true, syncKey: localFallbackKey, isOfflineKey: true };
+      this.saveSyncKey(newKey);
+      this.lastSyncTime = new Date();
+      this.isSyncing = false;
+      this.notify({ status: 'synced', lastSyncTime: this.lastSyncTime, syncKey: newKey });
+      return { success: true, syncKey: newKey };
+    } catch (err) {
+      console.error('CloudSync create error:', err);
+      this.isSyncing = false;
+      this.notify({ status: 'error', error: err.message });
+      return { success: false, error: err.message || 'Lỗi kết nối máy chủ đám mây' };
+    }
   }
 
   // Push local changes to cloud
@@ -136,55 +110,40 @@ export class CloudSyncService {
     this.isSyncing = true;
     this.notify({ status: 'syncing' });
 
-    const payload = {
-      name: 'LifePulse_' + this.syncKey,
-      data: {
-        app: 'LifePulse',
-        version: '1.0',
-        updatedAt: new Date().toISOString(),
-        payload: data
-      }
-    };
-
-    // Try Provider 1
     try {
-      const res = await fetch(`${PROVIDER_1_ENDPOINT}/${this.syncKey}`, {
+      const requestBody = {
+        name: 'LifePulse_Sync_Room',
+        data: {
+          app: 'LifePulse',
+          v: '1.0',
+          t: new Date().toISOString(),
+          content: JSON.stringify(data)
+        }
+      };
+
+      const res = await fetch(`${CLOUD_API_BASE}/${encodeURIComponent(this.syncKey)}`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json'
+        },
+        body: JSON.stringify(requestBody)
       });
 
-      if (res.ok) {
-        this.lastSyncTime = new Date();
-        this.isSyncing = false;
-        this.notify({ status: 'synced', lastSyncTime: this.lastSyncTime, syncKey: this.syncKey });
-        return { success: true };
+      if (!res.ok) {
+        throw new Error(`Lỗi cập nhật (${res.status})`);
       }
-    } catch (e) {
-      // Continue to fallback
+
+      this.lastSyncTime = new Date();
+      this.isSyncing = false;
+      this.notify({ status: 'synced', lastSyncTime: this.lastSyncTime, syncKey: this.syncKey });
+      return { success: true };
+    } catch (err) {
+      console.error('CloudSync push error:', err);
+      this.isSyncing = false;
+      this.notify({ status: 'error', error: err.message });
+      return { success: false, error: err.message };
     }
-
-    // Try Provider 2
-    try {
-      const res2 = await fetch(`${PROVIDER_2_ENDPOINT}/${this.syncKey}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-        body: JSON.stringify(payload.data)
-      });
-
-      if (res2.ok) {
-        this.lastSyncTime = new Date();
-        this.isSyncing = false;
-        this.notify({ status: 'synced', lastSyncTime: this.lastSyncTime, syncKey: this.syncKey });
-        return { success: true };
-      }
-    } catch (e) {
-      // Continue
-    }
-
-    this.isSyncing = false;
-    this.notify({ status: 'offline', lastSyncTime: this.lastSyncTime, syncKey: this.syncKey });
-    return { success: false, error: 'Đang lưu cục bộ trên thiết bị' };
   }
 
   // Pull latest data from cloud
@@ -194,47 +153,48 @@ export class CloudSyncService {
     this.isSyncing = true;
     this.notify({ status: 'syncing' });
 
-    // Try Provider 1
     try {
-      const res = await fetch(`${PROVIDER_1_ENDPOINT}/${this.syncKey}`, {
+      const res = await fetch(`${CLOUD_API_BASE}/${encodeURIComponent(this.syncKey)}`, {
         method: 'GET',
-        headers: { 'Accept': 'application/json' }
+        headers: {
+          'Accept': 'application/json'
+        }
       });
 
-      if (res.ok) {
-        const json = await res.json();
-        const extractedData = json.data?.payload || json.data || json;
-        this.lastSyncTime = new Date();
-        this.isSyncing = false;
-        this.notify({ status: 'synced', lastSyncTime: this.lastSyncTime, syncKey: this.syncKey });
-        return { success: true, data: extractedData };
+      if (!res.ok) {
+        if (res.status === 404) {
+          throw new Error('Mã đồng bộ không tồn tại hoặc đã hết hạn.');
+        }
+        throw new Error(`Lỗi tải dữ liệu (${res.status})`);
       }
-    } catch (e) {
-      // Try fallback
-    }
 
-    // Try Provider 2
-    try {
-      const res2 = await fetch(`${PROVIDER_2_ENDPOINT}/${this.syncKey}`, {
-        method: 'GET',
-        headers: { 'Accept': 'application/json' }
-      });
+      const resJson = await res.json();
+      let extractedData = null;
 
-      if (res2.ok) {
-        const json2 = await res2.json();
-        const extractedData = json2.payload || json2.data || json2;
-        this.lastSyncTime = new Date();
-        this.isSyncing = false;
-        this.notify({ status: 'synced', lastSyncTime: this.lastSyncTime, syncKey: this.syncKey });
-        return { success: true, data: extractedData };
+      if (resJson.data && resJson.data.content) {
+        try {
+          extractedData = JSON.parse(resJson.data.content);
+        } catch {
+          extractedData = resJson.data.content;
+        }
+      } else if (resJson.data) {
+        extractedData = resJson.data;
       }
-    } catch (e) {
-      // Fallback
-    }
 
-    this.isSyncing = false;
-    this.notify({ status: 'error', error: 'Chưa kết nối được đám mây' });
-    return { success: false, error: 'Không thể kết nối máy chủ đám mây' };
+      if (!extractedData) {
+        throw new Error('Không có nội dung dữ liệu trên đám mây.');
+      }
+
+      this.lastSyncTime = new Date();
+      this.isSyncing = false;
+      this.notify({ status: 'synced', lastSyncTime: this.lastSyncTime, syncKey: this.syncKey });
+      return { success: true, data: extractedData };
+    } catch (err) {
+      console.error('CloudSync pull error:', err);
+      this.isSyncing = false;
+      this.notify({ status: 'error', error: err.message });
+      return { success: false, error: err.message || 'Không thể kết nối máy chủ đám mây' };
+    }
   }
 }
 
