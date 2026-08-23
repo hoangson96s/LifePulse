@@ -138,6 +138,22 @@ export function HealthProvider({ children }) {
 
   // Initialize Cloud Sync on App Mount
   useEffect(() => {
+    // Check URL parameters for direct snapshot import (?d=BASE64)
+    if (typeof window !== 'undefined') {
+      const urlParams = new URLSearchParams(window.location.search);
+      const directData = urlParams.get('d');
+      if (directData) {
+        try {
+          const parsed = JSON.parse(atob(decodeURIComponent(directData)));
+          if (parsed.profile) setProfile(prev => ({ ...prev, ...parsed.profile }));
+          if (parsed.allDaysData) setAllDaysData(prev => ({ ...prev, ...parsed.allDaysData }));
+          if (parsed.streak) setStreak(parsed.streak);
+        } catch (e) {
+          console.warn('Failed to parse URL snapshot', e);
+        }
+      }
+    }
+
     const key = cloudSync.init();
     if (key) {
       setSyncState((prev) => ({

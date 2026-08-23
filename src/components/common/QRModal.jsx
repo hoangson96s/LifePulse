@@ -1,23 +1,43 @@
 import React, { useState, useEffect } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { Smartphone, Wifi, Copy, Check, Share2, Cloud, Sparkles } from 'lucide-react';
+import { Smartphone, Wifi, Copy, Check, Share2, Cloud, Sparkles, Zap } from 'lucide-react';
 import Modal from './Modal';
 import { useHealth } from '../../context/HealthContext';
 
 export default function QRModal({ isOpen, onClose }) {
-  const { syncState } = useHealth();
+  const { syncState, currentDayData, profile, allDaysData, streak } = useHealth();
   const [copied, setCopied] = useState(false);
   const [qrUrl, setQrUrl] = useState('');
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
       let base = window.location.origin;
+      const params = new URLSearchParams();
+
       if (syncState.syncKey) {
-        base += `/?sync=${encodeURIComponent(syncState.syncKey)}`;
+        params.set('sync', syncState.syncKey);
       }
-      setQrUrl(base);
+
+      // Also encode lightweight snapshot for instant pairing
+      try {
+        const miniSnapshot = {
+          profile: { name: profile.name, waterTarget: profile.waterTarget, calorieTarget: profile.calorieTarget, sleepTarget: profile.sleepTarget },
+          streak,
+          allDaysData
+        };
+        const encoded = encodeURIComponent(btoa(JSON.stringify(miniSnapshot)));
+        // If length is reasonable for QR code
+        if (encoded.length < 1200) {
+          params.set('d', encoded);
+        }
+      } catch (e) {
+        // Ignore if too big
+      }
+
+      const queryString = params.toString();
+      setQrUrl(queryString ? `${base}/?${queryString}` : base);
     }
-  }, [isOpen, syncState.syncKey]);
+  }, [isOpen, syncState.syncKey, profile, allDaysData, streak]);
 
   const handleCopy = () => {
     if (qrUrl) {
@@ -31,12 +51,10 @@ export default function QRModal({ isOpen, onClose }) {
     <Modal isOpen={isOpen} onClose={onClose} title="Mở & Đồng Bộ Lên Điện Thoại">
       <div className="space-y-4 text-center">
         {/* Sync Pairing Banner if active */}
-        {syncState.isConnected && (
-          <div className="p-2.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/40 flex items-center justify-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-300 font-bold">
-            <Cloud className="w-4 h-4 fill-emerald-500" />
-            <span>Mã QR đã tích hợp sẵn Khóa Đồng Bộ Đám Mây</span>
-          </div>
-        )}
+        <div className="p-2.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/40 flex items-center justify-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-300 font-bold">
+          <Zap className="w-4 h-4 fill-amber-500 text-amber-500" />
+          <span>Quét 1 chạm để chuyển dữ liệu & đồng bộ ngay</span>
+        </div>
 
         {/* QR Code Container */}
         <div className="p-4 bg-white dark:bg-slate-800 rounded-3xl border border-slate-200 dark:border-slate-700 inline-block mx-auto shadow-md">
@@ -47,7 +65,7 @@ export default function QRModal({ isOpen, onClose }) {
               bgColor="transparent"
               fgColor="currentColor"
               className="text-slate-900 dark:text-white mx-auto"
-              level="M"
+              level="L"
               includeMargin={false}
             />
           ) : (
